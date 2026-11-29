@@ -1,0 +1,114 @@
+pipeline {
+    agent any
+
+    // Keep only the last 5 build records to optimize disk usage
+    options {
+        buildDiscarder(logRotator(numToKeepStr: '5'))
+    }
+
+    // Global environment variables (Reviewer demand)
+    environment {
+        JIRA_TICKET     = 'SCRUM-225'
+        SLACK_CHANNEL   = '#p19-slack-notification'
+        EMAIL_RECIPIENT = 'palak.upadhya.snaatak@mygurukulam.co'
+    }
+
+    stages {
+        // Step 1: Source Code Checkout from Salary API Repository
+        stage('Checkout') {
+            steps {
+                echo 'Checking out Salary API Java source code...'
+                git branch: 'main', url: 'https://github.com/OT-MICROSERVICES/salary-api.git'
+            }
+        }
+
+        // Step 2: Java Application Compilation (Build Step)
+        stage('Build') {
+            steps {
+                echo 'Compiling Java source code...'
+                sh 'mvn clean compile -DskipTests'
+            }
+        }
+
+        // Step 3: SonarQube Static Analysis & Bug Scan
+        stage('SonarQube Bug Analysis') {
+            steps {
+                echo 'Executing SonarQube SAST & Bug Analysis...'
+                withSonarQubeEnv('SonarQube') {
+                    sh '''
+                        mvn org.sonarsource.scanner.maven:sonar-maven-plugin:3.9.1.2184:sonar \
+                        -Dsonar.projectKey=salary-api-palak \
+                        -Dsonar.projectName="Salary API - Palak" \
+                        -DskipTests
+                    '''
+                }
+            }
+        }
+
+        // Step 4: SonarQube Quality Gate Verification
+        stage('Quality Gate') {
+            steps {
+                echo 'Waiting for SonarQube Quality Gate evaluation...'
+                timeout(time: 2, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: false
+                }
+            }
+        }
+    }
+
+    // Post-Execution Actions 
+    post {
+        success {
+            echo "Build Succeeded! Dispatching Notifications..."
+
+            // 1. Slack Success Message
+            slackSend(
+                channel: "${SLACK_CHANNEL}",
+                color: 'good',
+                message: "Java Bugs Analysis [${JIRA_TICKET}] - SUCCESS\nBuild URL: ${env.BUILD_URL}"
+            )
+
+            // 2. Email Success Notification (HTML Format)
+            emailext(
+                to: "${EMAIL_RECIPIENT}",
+                subject: "[SUCCESS] Java Bugs Analysis [${JIRA_TICKET}]",
+                mimeType: 'text/html',
+                body: """
+                    <h2>Java Bugs Analysis</h2>
+                    <p>Status: <b style="color:#16a34a;">SUCCESS</b></p>
+                    <p>Jira Ticket: ${JIRA_TICKET}</p>
+                    <p><a href="${env.BUILD_URL}">View Build in Jenkins</a></p>
+                """
+            )
+        }
+
+        failure {
+            echo "Build Failed! Dispatching Alert Notifications..."
+
+            // 1. Slack Failure Message
+            slackSend(
+                channel: "${SLACK_CHANNEL}",
+                color: 'danger',
+                message: "Java Bugs Analysis [${JIRA_TICKET}] - FAILURE\nBuild URL: ${env.BUILD_URL}"
+            )
+
+            // 2. Email Failure Notification (HTML Format)
+            emailext(
+                to: "${EMAIL_RECIPIENT}",
+                subject: "[FAILURE] Java Bugs Analysis [${JIRA_TICKET}]",
+                mimeType: 'text/html',
+                body: """
+                    <h2>Java Bugs Analysis</h2>
+                    <p>Status: <b style="color:#dc2626;">FAILURE</b></p>
+                    <p>Jira Ticket: ${JIRA_TICKET}</p>
+                    <p><a href="${env.BUILD_URL}">View Build in Jenkins</a></p>
+                """
+            )
+        }
+
+        always {
+            // Clean workspace after execution
+            cleanWs()
+        }
+    }
+}
